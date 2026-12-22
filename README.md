@@ -8,18 +8,27 @@ It lets AI agents (Claude Desktop, Claude Code, Cursor, agent frameworks and oth
 
 | Tool | Kind | Description |
 |---|---|---|
-| `check_sanctions_list(name, accuracy?)` | read-only | One-time screening of a name against the EU/US/HADDEX sanctions lists |
+| `check_sanctions_list(name, accuracy?, rules50?, rules50_notes?)` | read-only | One-time screening of a name against the sanctions lists of your plan (EU/US/HADDEX), if booked or requested also against the 50% ownership rules |
 | `check_pep_list(name, accuracy?)` | read-only | One-time screening of a name against the PEP list (politically exposed persons) |
 | `get_hits_last_24h(list)` | read-only | Hits produced by the daily monitoring within the last 24 hours |
 | `get_list_status(list)` | read-only | Date (dd.mm.yyyy) of the last update of the selected list |
-| `check_and_add_to_monitoring(list, name, ref?, duplicate_by?, accuracy?)` | write | Screens the name **and** adds it to the account's daily monitoring list |
+| `check_and_add_to_monitoring(list, name, ref?, duplicate_by?, accuracy?, rules50?, rules50_notes?)` | write | Screens the name **and** adds it to the account's daily monitoring list |
 | `remove_from_monitoring(list, by, value)` | write | Removes **one** matching entry from the daily monitoring list (by name or by reference) |
 
-`list` is `"sanctions"` or `"pep"`. Screening results are always structured: `hit` (boolean), `hitCount` and `hits[]` with a `percent` match score – an empty result (HTTP 204 of the API) is returned as `hit: false`, never as an error.
+`list` is `"sanctions"` or `"pep"`. The optional `accuracy` (50–100) applies to the screening within the call only; the monitoring entry created by `check_and_add_to_monitoring` always uses the search pattern configured for the account (customer portal → search options). Screening results are always structured: `hit` (boolean), `hitCount` and `hits[]` with a `percent` match score – an empty result (HTTP 204 of the API) is returned as `hit: false`, never as an error.
+
+Screenings and `get_hits_last_24h` also return what the API reports in its response headers (since 0.2.0):
+
+- `notes[]` with `code` and `message`, for example `name-double-encoded` (the name arrived garbled and was screened as received) or `eu-listing-official-journal` (at least one hit is a listing from the Official Journal of the EU that the European Commission's sanctions list does not contain yet; the hit carries the same code in `data.header.origin`).
+- `rules50` with `status` (`checked`, `off` or `unavailable`), `checkedRules`, `dataDate` and `limited`: whether the 50% ownership rules were checked (sanctions lists only).
+- `matchedName` in each hit: the spelling on the list that matched.
+
+`rules50: true` checks the 50% rules (EU, OFAC, UK, BIS). It requires the package easy 50%-Rule or a pay-as-you-go plan, where such a request is billed at the higher price per request with 50% rules. Without the parameter the API checks what the account has booked. With `rules50_notes: true` the result also lists notes of the 50% rules in `rules50Notes[]`; they are not matches and do not count in `hitCount`.
 
 ### Compliance notes
 
-- The tool results are the authoritative source. The tool descriptions instruct the calling model to **never soften, filter or omit hits**.
+- The tool results are the authoritative source. The tool descriptions instruct the calling model to **never soften, filter or omit hits** and to pass on every note.
+- Listings from the Official Journal of the EU are not part of the official EU sanctions list. The tool descriptions instruct the model to say so; the EU regulation named in the hit is authoritative.
 - If `hit` is `true`, the professional assessment of the match belongs in the easycompliance customer portal (<https://kunde.easycompliance.de>, Monitoring → Hits) – not in the AI conversation.
 - `check_and_add_to_monitoring` has a persistent side effect (the name is re-screened daily and counts towards the account's monitoring quota); `remove_from_monitoring` removes monitoring entries. Both are clearly marked as write tools (no `readOnlyHint`), so MCP clients can require confirmation.
 - `remove_from_monitoring` removes exactly **one** matching entry per call and is deliberately **not** marked idempotent: if several monitoring entries share the same name, a retried call removes another one of them. Use `by="ref"` with unique references to address a specific entry.
@@ -93,7 +102,7 @@ Any MCP client that supports the stdio transport can run `npx -y mcp-easycomplia
 
 ## Remote endpoint (streamable HTTP)
 
-easycompliance hosts a remote endpoint with the identical tool set at `https://www.easycompliance.de/mcp.api` (streamable HTTP; implemented in PHP inside the easycompliance stack, verified against the same MCP SDK client test harness as this package). It works with remote clients that can send custom request headers, such as the OpenAI Responses API or MCP SDK clients; ChatGPT custom connectors depend on compatible authentication (OAuth is a planned extension, see below), so ChatGPT app support is in preparation.
+easycompliance hosts a remote endpoint with the identical tool set at `https://www.easycompliance.de/mcp.api` (streamable HTTP; implemented in PHP inside the easycompliance stack, verified against the same MCP SDK client test harness as this package). It works with any remote client that can send custom request headers – including **ChatGPT**: add the endpoint under *Settings → Apps & Connectors* as a connector of type *Streamable HTTP* with the URL above, no bearer token, and a request header `X-API-Key` set to your API key. The OpenAI Responses API and MCP SDK clients use the same header. OAuth is a planned extension for connector directories that require it (see below).
 
 The package also contains a second entry point, `mcp-easycompliance-http`, which serves the same tool set over streamable HTTP for **self-hosting** (e.g. enterprise deployments in your own infrastructure – see [`deploy/`](deploy/)):
 
@@ -119,7 +128,7 @@ Environment variables of the HTTP entry point: `MCP_HTTP_HOST` (default `127.0.0
 
 ## API behaviour
 
-The underlying REST API responds with HTTP 200 (JSON result array), 204 (no hit / no entry), 400 (invalid request body), 401 (invalid API key or suspended account), 403 (operation not included in the API plan) or 405 (non-POST). The server normalizes these into structured tool results and clear tool errors; an HTTP 200 without a result array is reported as a transport error and never as a clean "no hit". For `get_list_status`, an HTTP 204 (no completed list update verifiable yet) and a malformed date are reported as tool errors rather than as an empty status.
+The underlying REST API responds with HTTP 200 (JSON result array), 204 (no hit / no entry), 400 (invalid request body, or a missing/empty name for screening calls – the server passes the API's error message through), 401 (invalid API key or suspended account), 403 (operation not included in the API plan), 405 (non-POST), 429 (test quota used up) or 503 (50% rules requested with `rules50: true` but temporarily unavailable; no screening was performed). The server normalizes these into structured tool results and clear tool errors; an HTTP 200 without a result array is reported as a transport error and never as a clean "no hit". For `get_list_status`, an HTTP 204 (no completed list update verifiable yet) and a malformed date are reported as tool errors rather than as an empty status.
 
 Known limitation of the API contract (shared with all API clients, including the n8n community node): for `check_and_add_to_monitoring` the API reports the screening result without a separate confirmation of the monitoring insertion – a server-side insert failure is logged on the server but not signalled in the HTTP response. Extending the API contract is outside the scope of this consumer package.
 
@@ -129,6 +138,7 @@ Known limitation of the API contract (shared with all API clients, including the
 npm ci
 npm run lint
 npm run build
+npm run test:offline                                    # against a mock API; compares the PHP endpoint if it is next to the package
 EC_API_KEY=<test-key> npm run livetest        # live harness (stdio logic) against the production API
 EC_API_KEY=<test-key> npm run livetest:http   # live harness for the streamable HTTP transport
 ```

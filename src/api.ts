@@ -36,7 +36,39 @@ export interface ApiResponse {
 	text: string;
 	/** Geparster Body, falls der Text wie JSON aussieht und parsebar ist – sonst undefined. */
 	parsed: unknown;
+	/** Antwort-Header: Hinweise (X-Notes) und Stand der 50%-Regeln (X-Rules50*) stehen nur dort, auch bei 204. */
+	headers: Headers;
 }
+
+/** Hinweis der API: Kennung aus X-Notes und Satz für das Modell. */
+export interface ApiNote {
+	code: string;
+	message: string;
+}
+
+/** Stand der 50%-Regeln aus den Antwort-Headern X-Rules50*. */
+export interface Rules50Info {
+	status: string;
+	checkedRules: string[];
+	dataDate?: string;
+	limited?: string;
+}
+
+/**
+ * Kennungen des Antwort-Headers X-Notes (API-Doku, Abschnitt #hinweise) → Satz für das Modell.
+ * Identisch in api/mcp.php; neue Kennungen in beiden eintragen, unbekannte verweisen auf die Doku.
+ */
+const NOTE_MESSAGES: Record<string, string> = {
+	'name-double-encoded':
+		'The name arrived double-encoded (for example "MÃ¼ller" instead of "Müller") and was screened exactly as ' +
+		'received. The result does not cover the intended name: repeat the screening with the correctly encoded name (UTF-8).',
+	'eu-listing-official-journal':
+		'At least one hit comes from the Official Journal of the EU: easycompliance adds the listing because the ' +
+		"European Commission's sanctions list does not contain it yet. The hit carries " +
+		'data.header.origin="eu-listing-official-journal". It is not part of the official EU sanctions list; the EU ' +
+		'regulation named in data.header.source is authoritative.',
+};
+const NOTE_UNKNOWN = 'See https://www.easycompliance.de/schnittstellen/api/#hinweise for the meaning of this note.';
 
 /** Request-Timeout in ms – identisch zum n8n-Node (15 s). */
 const REQUEST_TIMEOUT_MS = 15000;
@@ -102,21 +134,92 @@ export async function callApi(
 				: 'this operation is not included in your API plan';
 		throw new EasycomplianceApiError(`easycompliance API: ${apiMessage} (HTTP 403)`);
 	}
+	if (status === 429) {
+		// Testkontingent der Test-API (100 Abfragen je Testphase, Keys mit Präfix
+		// test-): Meldung wie beim 403 durchreichen, damit MCP-Clients "Test
+		// request limit reached" nicht als transientes Rate-Limit fehlinterpretieren
+		// und sinnlos neu versuchen (Codex-Review PR #312 P2).
+		const parsed = tryParseJson(text);
+		const apiMessage =
+			parsed && typeof parsed === 'object' && 'error' in parsed
+				? String((parsed as { error: unknown }).error)
+				: 'request limit reached';
+		throw new EasycomplianceApiError(`easycompliance API: ${apiMessage} (HTTP 429)`);
+	}
 	if (status === 405) {
 		throw new EasycomplianceApiError(
 			'easycompliance API: request was rejected as non-POST (HTTP 405) – please report this to easycompliance support',
 		);
 	}
 	if (status === 400) {
+		// Bei fehlendem/leerem Namen (method 1/2) antwortet die API mit 400 und
+		// JSON {"error": "Missing or empty name"} – wie beim 403 durchreichen, damit
+		// der Client den Namen korrigiert. Der Plain-Text-Fall "Invalid JSON body"
+		// behält den bisherigen Hinweis (identisch in api/mcp.php).
+		const parsed = tryParseJson(text);
+		if (parsed && typeof parsed === 'object' && 'error' in parsed) {
+			throw new EasycomplianceApiError(
+				`easycompliance API: ${String((parsed as { error: unknown }).error)} (HTTP 400)`,
+			);
+		}
 		throw new EasycomplianceApiError(
 			'easycompliance API: request was rejected as invalid (HTTP 400 "Invalid JSON body") – please report this to easycompliance support',
+		);
+	}
+	if (status === 503) {
+		// rules50=1, aber die 50%-Regeln sind gerade nicht prüfbar: Es wurde NICHTS
+		// geprüft (API-Doku, Fehlerbehandlung). Meldung durchreichen, der Aufruf soll
+		// später wiederholt werden.
+		const parsed = tryParseJson(text);
+		const apiMessage =
+			parsed && typeof parsed === 'object' && 'error' in parsed
+				? String((parsed as { error: unknown }).error)
+				: 'service temporarily unavailable, please retry later';
+		throw new EasycomplianceApiError(
+			`easycompliance API: ${apiMessage} (HTTP 503) – no screening was performed`,
 		);
 	}
 	if (status !== 200 && status !== 204) {
 		throw new EasycomplianceApiError(`easycompliance API: unexpected HTTP status ${status}`);
 	}
 
-	return { status, text, parsed: tryParseJson(text) };
+	return { status, text, parsed: tryParseJson(text), headers: response.headers };
+}
+
+/**
+ * Hinweise und Stand der 50%-Regeln aus den Antwort-Headern (identisch in api/mcp.php).
+ * "notes" ist immer dabei (ohne Hinweis leer), "rules50" nur, wenn die API den Stand
+ * meldet (Sanktionslisten, method 1–3).
+ */
+export function responseInfo(response: ApiResponse): { notes: ApiNote[]; rules50?: Rules50Info } {
+	const header = (name: string): string => (response.headers.get(name) ?? '').trim();
+	const split = (value: string): string[] =>
+		value
+			.split(',')
+			.map((part) => part.trim())
+			.filter((part) => part !== '');
+
+	const notes = split(header('x-notes')).map((code) => ({
+		code,
+		message: NOTE_MESSAGES[code] ?? NOTE_UNKNOWN,
+	}));
+
+	const status = header('x-rules50-status');
+	if (status === '') {
+		return { notes };
+	}
+	const rules50: Rules50Info = {
+		status,
+		checkedRules: split(header('x-rules50')).filter((rule) => rule !== 'none'),
+	};
+	// "EU=2026-11-25,OFAC=2026-11-25" bzw. "EU=1234": wie geliefert weitergeben.
+	if (header('x-rules50-data-date') !== '') {
+		rules50.dataDate = header('x-rules50-data-date');
+	}
+	if (header('x-rules50-limited') !== '') {
+		rules50.limited = header('x-rules50-limited');
+	}
+	return { notes, rules50 };
 }
 
 /** JSON-Antworten defensiv parsen; Nicht-JSON (z. B. Datum bei method=4) bleibt undefined. */

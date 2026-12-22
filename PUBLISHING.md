@@ -41,6 +41,7 @@ src/stdio.ts
 src/tools.ts
 test/livetest.mjs
 test/livetest_http.mjs
+test/offline.mjs
 tsconfig.json
 ```
 
@@ -54,6 +55,7 @@ cd mcp-easycompliance
 npm ci
 npm run lint     # Standard-TypeScript-Lint – Findings beheben
 npm run build    # kompiliert nach dist/
+npm run test:offline  # nachgebaute API, ohne Key; vergleicht im Monorepo auch api/mcp.php
 EC_API_KEY=<Testkunden-Key> npm run livetest        # Live-Harness (STDIO-Logik)
 EC_API_KEY=<Testkunden-Key> npm run livetest:http   # Live-Harness (Streamable HTTP)
 ```
@@ -120,7 +122,26 @@ Ablauf der Erstveröffentlichung:
 
 - Jede Änderung als neue **semver**-Version über den Actions-Workflow
   releasen (`version` in `package.json` erhöhen, Release anlegen).
-- API-Änderungen von easycompliance (neue Parameter/Methoden) in
-  `src/tools.ts`/`src/api.ts` nachziehen und im README dokumentieren.
+- **WICHTIG – Version IMMER zuerst erhöhen:** npm verweigert das erneute
+  Veröffentlichen einer bereits publizierten Version („You cannot publish
+  over the previously published versions"). Genau daran scheiterte der
+  Workflow-Lauf vom 2026-08-12 (zweiter Lauf mit unveränderter 0.1.0 –
+  ohne Schaden: 0.1.0 war bereits vollständig auf npm). Ablauf je Release:
+  `version` in `package.json` **und** `package-lock.json` erhöhen (im
+  Monorepo erledigt, Stand: 0.2.0), Dateien ins GitHub-Repo übernehmen,
+  dann Release anlegen bzw. den Workflow starten.
+- Die npm-Warnungen des Fehlversuchs sind behoben bzw. unkritisch:
+  `repository.url` steht jetzt normalisiert mit `git+`-Präfix in der
+  package.json (npm hatte das beim Publish selbst korrigiert); die Warnung
+  „Unknown user config always-auth" stammt aus einer `.npmrc` auf dem
+  GitHub-Runner-Image bzw. einer global gesetzten npm-Konfiguration – im
+  Paket selbst gibt es keine `.npmrc`, mit npm 11 verschwindet die Option.
+- API-Änderungen von easycompliance (neue Parameter, Methoden, Antwort-Header,
+  Kennungen in `X-Notes`) in `src/tools.ts`/`src/api.ts` UND wortgleich in
+  `api/mcp.php` nachziehen und im README dokumentieren; `npm run test:offline`
+  meldet jede Abweichung zwischen Paket und PHP-Endpunkt.
+- **0.2.0 (22.12.2026):** Hinweise der API (`notes`), Stand und
+  Parameter der 50%-Regeln (`rules50`, `rules50_notes`), getroffene Schreibweise
+  (`matchedName`), Meldungstext bei 503. Der Remote-Endpunkt hat denselben Stand.
 - Bei SDK-Major-Updates (`@modelcontextprotocol/sdk`) die Livetests
   gegen die Produktions-API wiederholen, bevor released wird.

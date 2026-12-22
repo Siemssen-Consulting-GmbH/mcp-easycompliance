@@ -1,6 +1,6 @@
 {
 	"name": "mcp-easycompliance",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "MCP server (Model Context Protocol) for the easycompliance sanctions list and PEP screening API",
 	"keywords": [
 		"mcp",
@@ -21,7 +21,7 @@
 	},
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/Siemssen-Consulting-GmbH/mcp-easycompliance.git"
+		"url": "git+https://github.com/Siemssen-Consulting-GmbH/mcp-easycompliance.git"
 	},
 	"bugs": {
 		"url": "https://github.com/Siemssen-Consulting-GmbH/mcp-easycompliance/issues"
@@ -42,6 +42,7 @@
 		"build": "tsc",
 		"dev": "tsc --watch",
 		"lint": "eslint src --ext .ts",
+		"test:offline": "node test/offline.mjs",
 		"livetest": "node test/livetest.mjs",
 		"livetest:http": "node test/livetest_http.mjs",
 		"prepublishOnly": "npm run build"
