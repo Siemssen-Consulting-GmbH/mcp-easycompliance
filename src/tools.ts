@@ -44,7 +44,7 @@ import type { ZodRawShapeCompat } from '@modelcontextprotocol/sdk/server/zod-com
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
-import { callApi, EasycomplianceApiError, requireResultArray } from './api.js';
+import { callApi, EasycomplianceApiError, requireResultArray, responseInfo } from './api.js';
 import type { ListType } from './api.js';
 import type { EasycomplianceConfig } from './config.js';
 
@@ -57,7 +57,20 @@ const COMPLIANCE_NOTE =
 	'COMPLIANCE: The tool result is the authoritative source. Never soften, filter, omit or ' +
 	'reinterpret hits when reporting to the user. If hit=true, report ALL hits including their ' +
 	'percent score; the professional assessment of a hit belongs in the easycompliance customer ' +
-	'portal (https://kunde.easycompliance.de, Monitoring → Hits), not in this conversation.';
+	'portal (https://kunde.easycompliance.de, Monitoring → Hits), not in this conversation. Also ' +
+	'report every entry in "notes" to the user.';
+
+/**
+ * Zusatz für alle Werkzeuge, die Treffer der Sanktionslisten liefern: Ergänzungen aus dem
+ * EU-Amtsblatt sind nicht die offizielle Liste, und ein leeres Ergebnis sagt nichts über die
+ * 50%-Regeln, wenn sie nicht geprüft wurden.
+ */
+const SANCTIONS_NOTE =
+	' ORIGIN: A hit with data.header.origin="eu-listing-official-journal" comes from the Official ' +
+	"Journal of the EU; the European Commission's sanctions list does not contain it yet. Never " +
+	'present it as part of the official EU sanctions list; the EU regulation named in ' +
+	'data.header.source is authoritative. 50% RULES: "rules50.status" tells whether the 50% ' +
+	'ownership rules were checked. If it is "off" or "unavailable", do not claim that they were.';
 
 /** Auswahl der API-Instanz – beide Instanzen haben denselben Parametersatz. */
 const LIST_PARAM = z
@@ -78,11 +91,65 @@ const ACCURACY_PARAM = z
 /** Rohe Treffer-Datensätze der API – fachlich opak, ihre Struktur gehört der API. */
 const HIT_RECORDS = z
 	.array(z.custom<Record<string, unknown>>((value) => typeof value === 'object' && value !== null && !Array.isArray(value)))
-	.describe('Full match records from the API, each including a "percent" match score');
+	.describe(
+		'Full match records from the API, each including a "percent" match score. "matchedName" is the spelling on the list that ' +
+			'matched. "zusatzname"=1 means that the list carries the person with more name parts than the screened name ' +
+			'("zusatz_teile"); "percent" then compares the shared name parts only. An object "rules50" marks a result of the ' +
+			'50% rules: the party is not necessarily listed itself, "classification" tells what was found. ' +
+			'data.header.origin="eu-listing-official-journal" marks a listing from the Official Journal of the EU that the ' +
+			'official EU sanctions list does not contain yet.',
+	);
 
-/** Eingabeschema der Einzelprüfungen (method=1). */
-const CHECK_INPUT = {
+/** Parameter der 50%-Regeln – nur in der Sanktionslisten-API. */
+const RULES50_PARAM = z
+	.boolean()
+	.optional()
+	.describe(
+		'Whether to check the 50% ownership rules (EU, OFAC, UK, BIS) in this request. Leave it out to use what the account has ' +
+			'booked. true requires the package easy 50%-Rule or a pay-as-you-go plan, where such a request is billed at the ' +
+			'higher price per request with 50% rules, so set it only if the user asks for it. false skips the check.',
+	);
+const RULES50_NOTES_PARAM = z
+	.boolean()
+	.optional()
+	.describe(
+		'true also returns notes of the 50% rules (for example officers, former holdings or owners of a listed party) in ' +
+			'"rules50Notes". They are not matches. Only effective if the 50% rules are checked.',
+	);
+
+/** Hinweise der API (Antwort-Header X-Notes) und Stand der 50%-Regeln (X-Rules50*). */
+const NOTES_FIELD = z
+	.array(z.object({ code: z.string(), message: z.string() }))
+	.optional()
+	.describe('Notes of the API on this request or result, empty if there are none. Report them to the user.');
+const RULES50_FIELD = z
+	.object({
+		status: z
+			.string()
+			.describe('"checked", "off" (not booked, not requested or switched off) or "unavailable" (temporarily not checked)'),
+		checkedRules: z.array(z.string()).describe('The 50% rules that were checked, e.g. EU, OFAC, UK, BIS'),
+		dataDate: z.string().optional().describe('Data status per rule, e.g. "EU=2026-11-25"'),
+		limited: z
+			.string()
+			.optional()
+			.describe('Rules in which a one-word search found too many parties, with their number; only exact name matches are returned there'),
+	})
+	.optional()
+	.describe('Whether the 50% ownership rules were checked (sanctions lists only)');
+const RULES50_NOTES_FIELD = z
+	.array(z.custom<Record<string, unknown>>((value) => typeof value === 'object' && value !== null && !Array.isArray(value)))
+	.optional()
+	.describe('Notes of the 50% rules, only with rules50_notes=true and only if there are any. They are not matches and not counted in hitCount');
+
+/** Eingabeschemata der Einzelprüfungen (method=1). Die 50%-Regeln gibt es nur bei den Sanktionslisten. */
+const CHECK_SANCTIONS_INPUT = {
 	name: z.string().describe('Name of the person or organization to screen (UTF-8)'),
+	accuracy: ACCURACY_PARAM,
+	rules50: RULES50_PARAM,
+	rules50_notes: RULES50_NOTES_PARAM,
+} as unknown as ZodRawShapeCompat;
+const CHECK_PEP_INPUT = {
+	name: z.string().describe('Name of the person to screen (UTF-8)'),
 	accuracy: ACCURACY_PARAM,
 } as unknown as ZodRawShapeCompat;
 
@@ -98,6 +165,8 @@ const MONITOR_INPUT = {
 			'Whether an entry is considered a duplicate by its name (default) or by its reference. "ref" requires a non-empty ref.',
 		),
 	accuracy: ACCURACY_PARAM,
+	rules50: RULES50_PARAM,
+	rules50_notes: RULES50_NOTES_PARAM,
 } as unknown as ZodRawShapeCompat;
 
 /** Eingabeschema von remove_from_monitoring (method=5). */
@@ -119,12 +188,19 @@ const CHECK_OUTPUT = {
 	hit: z.boolean().describe('true if the screening produced at least one potential match'),
 	hitCount: z.number().describe('Number of potential matches'),
 	hits: HIT_RECORDS,
+	notes: NOTES_FIELD,
+	rules50: RULES50_FIELD,
+	rules50Notes: RULES50_NOTES_FIELD,
 } as unknown as ZodRawShapeCompat;
 
 /** Ausgabeschema der Treffer-Abfrage (method=3). */
 const HITS_OUTPUT = {
 	hitCount: z.number().describe('Number of hits produced by the daily monitoring within the last 24 hours'),
-	hits: HIT_RECORDS,
+	hits: z
+		.array(z.custom<Record<string, unknown>>((value) => typeof value === 'object' && value !== null && !Array.isArray(value)))
+		.describe('Monitoring entries with new hits: name, ref, time and "result" with the match records as in check_sanctions_list'),
+	notes: NOTES_FIELD,
+	rules50: RULES50_FIELD,
 } as unknown as ZodRawShapeCompat;
 
 /** Ausgabeschema von get_list_status (method=4). */
@@ -178,14 +254,27 @@ async function runCheck(
 	list: ListType,
 	method: 1 | 2,
 	name: string,
-	options: { ref?: string; duplicateBy?: 'name' | 'ref'; accuracy?: number },
+	options: {
+		ref?: string;
+		duplicateBy?: 'name' | 'ref';
+		accuracy?: number;
+		rules50?: boolean;
+		rules50Notes?: boolean;
+	},
 ): Promise<CallToolResult> {
 	// Leerer Name → früh ablehnen (siehe Kopf-Kommentar, PR #249 Runde 4).
 	if (name.trim() === '') {
 		return toolError('Parameter "name" must not be empty');
 	}
 
-	const body: Record<string, string | number> = { method, name };
+	// Die 50%-Regeln gibt es nur in der Sanktionslisten-API. Die PEP-API würde den
+	// Parameter still übergehen und das Ergebnis geprüft aussehen lassen.
+	if (list === 'pep' && (options.rules50 === true || options.rules50Notes === true)) {
+		return toolError('Parameters "rules50" and "rules50_notes" are only available for list "sanctions"');
+	}
+
+	// show_matched_name: jeder Treffer nennt die getroffene Schreibweise (matchedName).
+	const body: Record<string, string | number> = { method, name, show_matched_name: 1 };
 	if (options.ref !== undefined && options.ref !== '') {
 		body.ref = options.ref;
 	}
@@ -200,15 +289,33 @@ async function runCheck(
 	if (options.accuracy !== undefined) {
 		body.accuracy = options.accuracy;
 	}
+	if (list === 'sanctions') {
+		if (options.rules50 !== undefined) {
+			body.rules50 = options.rules50 ? 1 : 0;
+		}
+		if (options.rules50Notes !== undefined) {
+			body.rules50_notes = options.rules50Notes ? 1 : 0;
+		}
+	}
 
 	const response = await callApi(config, list, body);
-	const hits = requireResultArray(response);
+
+	// Hinweise der 50%-Regeln (classification "note", nur mit rules50_notes) stehen in
+	// der API-Antwort zwischen den Treffern, sind aber keine: getrennt ausgeben, damit
+	// ein Name allein durch einen Hinweis nicht als Treffer (hit=true) erscheint.
+	const records = requireResultArray(response);
+	const isRulesNote = (record: Record<string, unknown>): boolean =>
+		(record?.rules50 as { classification?: unknown } | undefined)?.classification === 'note';
+	const hits = records.filter((record) => !isRulesNote(record));
+	const rulesNotes = records.filter(isRulesNote);
 	return toolResult({
 		name,
 		ref: String(body.ref ?? ''),
 		hit: hits.length > 0,
 		hitCount: hits.length,
 		hits,
+		...responseInfo(response),
+		...(rulesNotes.length > 0 ? { rules50Notes: rulesNotes } : {}),
 	});
 }
 
@@ -225,18 +332,27 @@ export function registerEasycomplianceTools(server: McpServer, config: Easycompl
 		{
 			title: 'Check name against sanctions lists',
 			description:
-				'One-time screening of a single person or organization name against the EU/US/HADDEX ' +
-				'sanctions lists via the easycompliance API. No monitoring entry is created; like every ' +
-				'executed API call, the screened name and result are recorded in the account\'s API log. ' +
-				'Returns hit (boolean), hitCount and hits[] with a percent match score. ' +
-				COMPLIANCE_NOTE,
-			inputSchema: CHECK_INPUT,
+				'One-time screening of a single person or organization name against the sanctions lists of ' +
+				'the account\'s plan (EU/US/HADDEX) via the easycompliance API, if booked or requested also ' +
+				'against the 50% ownership rules. No monitoring entry is created; like every executed API ' +
+				'call, the screened name and result are recorded in the account\'s API log. Returns hit ' +
+				'(boolean), hitCount and hits[] with a percent match score. ' +
+				COMPLIANCE_NOTE +
+				SANCTIONS_NOTE,
+			inputSchema: CHECK_SANCTIONS_INPUT,
 			outputSchema: CHECK_OUTPUT,
 			annotations: { readOnlyHint: true, openWorldHint: true },
 		},
 		async (args) => {
-			const { name, accuracy } = args as { name: string; accuracy?: number };
-			return runTool(() => runCheck(config, 'sanctions', 1, name, { accuracy }));
+			const { name, accuracy, rules50, rules50_notes } = args as {
+				name: string;
+				accuracy?: number;
+				rules50?: boolean;
+				rules50_notes?: boolean;
+			};
+			return runTool(() =>
+				runCheck(config, 'sanctions', 1, name, { accuracy, rules50, rules50Notes: rules50_notes }),
+			);
 		},
 	);
 
@@ -250,7 +366,7 @@ export function registerEasycomplianceTools(server: McpServer, config: Easycompl
 				'API call, the screened name and result are recorded in the account\'s API log. Returns ' +
 				'hit (boolean), hitCount and hits[] with a percent match score. ' +
 				COMPLIANCE_NOTE,
-			inputSchema: CHECK_INPUT,
+			inputSchema: CHECK_PEP_INPUT,
 			outputSchema: CHECK_OUTPUT,
 			annotations: { readOnlyHint: true, openWorldHint: true },
 		},
@@ -267,7 +383,8 @@ export function registerEasycomplianceTools(server: McpServer, config: Easycompl
 			description:
 				'Returns the hits that easycompliance\'s DAILY monitoring produced within the last ' +
 				'24 hours for the account, as hitCount and hits[] (name, reference, time, result). ' +
-				COMPLIANCE_NOTE,
+				COMPLIANCE_NOTE +
+				SANCTIONS_NOTE,
 			inputSchema: LIST_ONLY_INPUT,
 			outputSchema: HITS_OUTPUT,
 			annotations: { readOnlyHint: true, openWorldHint: true },
@@ -275,9 +392,9 @@ export function registerEasycomplianceTools(server: McpServer, config: Easycompl
 		async (args) => {
 			const { list } = args as { list: ListType };
 			return runTool(async () => {
-				const response = await callApi(config, list, { method: 3 });
+				const response = await callApi(config, list, { method: 3, show_matched_name: 1 });
 				const hits = requireResultArray(response);
-				return toolResult({ hitCount: hits.length, hits });
+				return toolResult({ hitCount: hits.length, hits, ...responseInfo(response) });
 			});
 		},
 	);
@@ -332,8 +449,11 @@ export function registerEasycomplianceTools(server: McpServer, config: Easycompl
 				'counts towards the account\'s monitoring quota). Use duplicate_by="ref" with a non-empty ' +
 				'ref to distinguish different partners that share the same name. Each call – including ' +
 				'retries – is a separate billable API request that counts towards the account\'s API ' +
-				'quota, even when duplicate detection prevents a second monitoring entry. ' +
-				COMPLIANCE_NOTE,
+				'quota, even when duplicate detection prevents a second monitoring entry. The optional ' +
+				'accuracy applies to this screening only; the monitoring entry always uses the search ' +
+				'pattern configured for the account (customer portal → search options). ' +
+				COMPLIANCE_NOTE +
+				SANCTIONS_NOTE,
 			inputSchema: MONITOR_INPUT,
 			outputSchema: CHECK_OUTPUT,
 			// BEWUSST ohne idempotentHint (Codex-Review PR #271 Runde 3): Die
@@ -345,14 +465,24 @@ export function registerEasycomplianceTools(server: McpServer, config: Easycompl
 			annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		},
 		async (args) => {
-			const { list, name, ref, duplicate_by, accuracy } = args as {
+			const { list, name, ref, duplicate_by, accuracy, rules50, rules50_notes } = args as {
 				list: ListType;
 				name: string;
 				ref?: string;
 				duplicate_by?: 'name' | 'ref';
 				accuracy?: number;
+				rules50?: boolean;
+				rules50_notes?: boolean;
 			};
-			return runTool(() => runCheck(config, list, 2, name, { ref, duplicateBy: duplicate_by, accuracy }));
+			return runTool(() =>
+				runCheck(config, list, 2, name, {
+					ref,
+					duplicateBy: duplicate_by,
+					accuracy,
+					rules50,
+					rules50Notes: rules50_notes,
+				}),
+			);
 		},
 	);
 
