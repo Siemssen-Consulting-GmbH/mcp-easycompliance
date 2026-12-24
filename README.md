@@ -19,9 +19,9 @@ It lets AI agents (Claude Desktop, Claude Code, Cursor, agent frameworks and oth
 
 Screenings and `get_hits_last_24h` also return what the API reports in its response headers (since 0.2.0):
 
-- `notes[]` with `code` and `message`, for example `name-double-encoded` (the name arrived garbled and was screened as received) or `eu-listing-official-journal` (at least one hit is a listing from the Official Journal of the EU that the European Commission's sanctions list does not contain yet; the hit carries the same code in `data.header.origin`).
+- `notes[]` with `code` and `message`, for example `name-double-encoded` (the name arrived garbled and was screened as received) or `eu-listing-official-journal` (at least one hit is a listing from the Official Journal of the EU that the European Commission's sanctions list does not contain yet; the hit carries the same code in `data.header.origin`) or `additional-name-parts` (the list carries a person with more name parts than the screened name).
 - `rules50` with `status` (`checked`, `off` or `unavailable`), `checkedRules`, `dataDate` and `limited`: whether the 50% ownership rules were checked (sanctions lists only).
-- `matchedName` in each hit: the spelling on the list that matched.
+- `matchedName` in each hit: the spelling on the list that matched. Where it applies, also `additionalNameParts` (name parts that only the list has) and `searchedName` (the second spelling that matched, for example "First Last" for "Last, First").
 
 `rules50: true` checks the 50% rules (EU, OFAC, UK, BIS). It requires the package easy 50%-Rule or a pay-as-you-go plan, where such a request is billed at the higher price per request with 50% rules. Without the parameter the API checks what the account has booked. With `rules50_notes: true` the result also lists notes of the 50% rules in `rules50Notes[]`; they are not matches and do not count in `hitCount`.
 
