@@ -93,8 +93,9 @@ const HIT_RECORDS = z
 	.array(z.custom<Record<string, unknown>>((value) => typeof value === 'object' && value !== null && !Array.isArray(value)))
 	.describe(
 		'Full match records from the API, each including a "percent" match score. "matchedName" is the spelling on the list that ' +
-			'matched. "zusatzname"=1 means that the list carries the person with more name parts than the screened name ' +
-			'("zusatz_teile"); "percent" then compares the shared name parts only. An object "rules50" marks a result of the ' +
+			'matched. "searchedName" is set if not the screened name itself but its second spelling matched ("Last, First" is also screened as ' +
+			'"First Last", without titles); "percent" then refers to that spelling. "additionalNameParts" means that the list carries the person with more name parts than the screened name ' +
+			'and states them; "percent" then compares the shared name parts only. An object "rules50" marks a result of the ' +
 			'50% rules: the party is not necessarily listed itself, "classification" tells what was found. ' +
 			'data.header.origin="eu-listing-official-journal" marks a listing from the Official Journal of the EU that the ' +
 			'official EU sanctions list does not contain yet.',

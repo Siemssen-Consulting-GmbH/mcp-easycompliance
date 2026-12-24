@@ -67,6 +67,10 @@ const NOTE_MESSAGES: Record<string, string> = {
 		"European Commission's sanctions list does not contain it yet. The hit carries " +
 		'data.header.origin="eu-listing-official-journal". It is not part of the official EU sanctions list; the EU ' +
 		'regulation named in data.header.source is authoritative.',
+	'additional-name-parts':
+		'At least one hit is a person whom the list carries with more name parts than the screened name (for example a ' +
+		'patronymic or second given name). The hit names them in "additionalNameParts"; its "percent" compares the shared ' +
+		'name parts only and can be 100 although the name on the list is longer.',
 };
 const NOTE_UNKNOWN = 'See https://www.easycompliance.de/schnittstellen/api/#hinweise for the meaning of this note.';
 

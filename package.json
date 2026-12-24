@@ -1,6 +1,6 @@
 {
 	"name": "mcp-easycompliance",
-	"version": "0.2.0",
+	"version": "0.2.1",
 	"description": "MCP server (Model Context Protocol) for the easycompliance sanctions list and PEP screening API",
 	"keywords": [
 		"mcp",

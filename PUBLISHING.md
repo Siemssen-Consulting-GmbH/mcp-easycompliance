@@ -128,7 +128,7 @@ Ablauf der Erstveröffentlichung:
   Workflow-Lauf vom 2026-08-12 (zweiter Lauf mit unveränderter 0.1.0 –
   ohne Schaden: 0.1.0 war bereits vollständig auf npm). Ablauf je Release:
   `version` in `package.json` **und** `package-lock.json` erhöhen (im
-  Monorepo erledigt, Stand: 0.2.0), Dateien ins GitHub-Repo übernehmen,
+  Monorepo erledigt, Stand: 0.2.1), Dateien ins GitHub-Repo übernehmen,
   dann Release anlegen bzw. den Workflow starten.
 - Die npm-Warnungen des Fehlversuchs sind behoben bzw. unkritisch:
   `repository.url` steht jetzt normalisiert mit `git+`-Präfix in der
@@ -143,5 +143,9 @@ Ablauf der Erstveröffentlichung:
 - **0.2.0 (22.12.2026):** Hinweise der API (`notes`), Stand und
   Parameter der 50%-Regeln (`rules50`, `rules50_notes`), getroffene Schreibweise
   (`matchedName`), Meldungstext bei 503. Der Remote-Endpunkt hat denselben Stand.
+- **0.2.1 (24.12.2026):** Beschreibungen nennen die Felder `additionalNameParts` und
+  `searchedName` (vorher `zusatzname`, `zusatz_teile`, `schreibweise`), dazu die
+  Kennung `additional-name-parts` in `notes`. Der Remote-Endpunkt hat diese Texte
+  seit PR #694; seine eigene Versionsnummer (`EC_MCP_VERSION`) bleibt.
 - Bei SDK-Major-Updates (`@modelcontextprotocol/sdk`) die Livetests
   gegen die Produktions-API wiederholen, bevor released wird.
